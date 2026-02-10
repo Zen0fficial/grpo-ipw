@@ -135,6 +135,10 @@ algorithm:
   # Useful for monitoring mismatch before enabling correction
   rollout_is: false
 
+  # IPW (Inverse Probability Weighted) baseline for GRPO
+  # If True, uses 1/π_i weights for group mean/std instead of uniform weights
+  use_ipw: False
+
 # config for the trainer
 trainer:
 

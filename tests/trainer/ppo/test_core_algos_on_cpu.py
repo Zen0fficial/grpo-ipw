@@ -313,5 +313,72 @@ def test_grpo_and_vectorized_equivalence(batch_size: int, seq_len: int, num_grou
     assert torch.allclose(ret1, ret2, rtol=1e-5, atol=1e-6)
 
 
+@pytest.mark.parametrize(
+    "batch_size,seq_len,num_groups,seed",
+    [
+        (64, 128, 5, 0),
+        (128, 256, 8, 1),
+    ],
+)
+def test_grpo_ipw_changes_baseline(batch_size: int, seq_len: int, num_groups: int, seed: int):
+    """Test that IPW modifies the GRPO baseline when log probs are non-uniform."""
+    from verl.trainer.config import AlgoConfig
+
+    torch.manual_seed(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+
+    index = _make_group_index(batch_size, num_groups)
+    response_mask = _rand_mask(batch_size, seq_len)
+    base_rewards = torch.randn(batch_size, seq_len, dtype=torch.float32)
+    token_level_rewards = base_rewards * response_mask
+
+    # Config with IPW disabled (standard GRPO)
+    config_no_ipw = AlgoConfig(use_ipw=False)
+
+    # Config with IPW enabled
+    config_ipw = AlgoConfig(use_ipw=True)
+
+    # 1. IPW disabled should match standard GRPO (no config)
+    adv_standard, _ = compute_grpo_outcome_advantage(
+        token_level_rewards=token_level_rewards.clone(),
+        response_mask=response_mask,
+        index=index,
+    )
+    adv_no_ipw, _ = compute_grpo_outcome_advantage(
+        token_level_rewards=token_level_rewards.clone(),
+        response_mask=response_mask,
+        index=index,
+        config=config_no_ipw,
+    )
+    assert torch.allclose(adv_standard, adv_no_ipw, rtol=1e-5, atol=1e-6), \
+        "IPW disabled should match standard GRPO"
+
+    # 2. Uniform log probs → IPW should match standard GRPO (equal weights)
+    uniform_log_probs = torch.full((batch_size, seq_len), -1.0) * response_mask
+    adv_ipw_uniform, _ = compute_grpo_outcome_advantage(
+        token_level_rewards=token_level_rewards.clone(),
+        response_mask=response_mask,
+        index=index,
+        config=config_ipw,
+        token_level_log_probs=uniform_log_probs,
+    )
+    assert torch.allclose(adv_standard, adv_ipw_uniform, rtol=1e-4, atol=1e-4), \
+        "IPW with uniform log probs should approximate standard GRPO"
+
+    # 3. Non-uniform log probs → IPW should differ from standard GRPO
+    nonuniform_log_probs = torch.randn(batch_size, seq_len, dtype=torch.float32) * response_mask
+    adv_ipw_nonuniform, _ = compute_grpo_outcome_advantage(
+        token_level_rewards=token_level_rewards.clone(),
+        response_mask=response_mask,
+        index=index,
+        config=config_ipw,
+        token_level_log_probs=nonuniform_log_probs,
+    )
+    diff = (adv_standard - adv_ipw_nonuniform).abs().max().item()
+    print(f"[IPW-test] seed={seed} max_diff_nonuniform={diff:.3e}")
+    assert diff > 1e-4, "IPW with non-uniform log probs should differ from standard GRPO"
+
+
 if __name__ == "__main__":
     unittest.main()

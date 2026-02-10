@@ -231,12 +231,29 @@ def compute_advantage(
         # Initialize the mask for GRPO calculation
         grpo_calculation_mask = data.batch["response_mask"]
 
+        # Extract token-level log probs from rollout if available (for IPW baseline)
+        token_level_log_probs = data.batch.get("rollout_log_probs", None)
+        log_probs_source = "rollout_log_probs"
+        if token_level_log_probs is None:
+            token_level_log_probs = data.batch.get("old_log_probs", None)
+            log_probs_source = "old_log_probs"
+        if token_level_log_probs is None:
+            log_probs_source = "none"
+
+        use_ipw = config.get("use_ipw", False) if config is not None else False
+        if use_ipw:
+            print(f"[GRPO-IPW] use_ipw=True, log_probs_source={log_probs_source}")
+        else:
+            print(f"[GRPO] use_ipw=False")
+
         # Call compute_grpo_outcome_advantage with parameters matching its definition
         advantages, returns = core_algos.compute_grpo_outcome_advantage(
             token_level_rewards=data.batch["token_level_rewards"],
             response_mask=grpo_calculation_mask,
             index=data.non_tensor_batch["uid"],
             norm_adv_by_std_in_grpo=norm_adv_by_std_in_grpo,
+            config=config,
+            token_level_log_probs=token_level_log_probs,
         )
         data.batch["advantages"] = advantages
         data.batch["returns"] = returns

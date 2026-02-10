@@ -81,6 +81,8 @@ class AlgoConfig(BaseConfig):
         rollout_is_veto_threshold (float or None): Per-token veto threshold for catastrophic outliers. None to disable.
         rollout_is (bool): Whether to apply IS weights to policy loss. True = apply weights,
             False = compute metrics only (useful for monitoring before enabling correction). Default: False.
+        use_ipw (bool): Whether to use Inverse Probability Weighted baseline for GRPO.
+            When True, group mean/std are weighted by 1/π_i instead of uniform weights. Default: False.
     """
 
     gamma: float = 1.0
@@ -103,3 +105,6 @@ class AlgoConfig(BaseConfig):
     # Controls whether to apply IS weights to policy loss (only if rollout_is_threshold is set)
     # True = apply weights to loss, False = compute metrics only (no weight application)
     rollout_is: bool = False
+    # IPW (Inverse Probability Weighted) baseline for GRPO
+    # When True, uses 1/π_i weights for group mean/std instead of uniform weights
+    use_ipw: bool = False

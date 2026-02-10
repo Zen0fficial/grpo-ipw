@@ -269,6 +269,7 @@ def compute_grpo_outcome_advantage(
     epsilon: float = 1e-6,
     norm_adv_by_std_in_grpo: bool = True,
     config: Optional[AlgoConfig] = None,
+    token_level_log_probs: Optional[torch.Tensor] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
     Compute advantage for GRPO, operating only on Outcome reward
@@ -287,10 +288,14 @@ def compute_grpo_outcome_advantage(
             whether to scale the GRPO advantage
         config: `(Optional[AlgoConfig])`
             algorithm configuration object
+        token_level_log_probs: `(Optional[torch.Tensor])`
+            shape is (bs, response_length), token-level log probs from rollout policy.
+            Required when use_ipw=True for computing inverse probability weights.
 
     Note:
         If norm_adv_by_std_in_grpo is True, the advantage is scaled by the std, as in the original GRPO.
         If False, the advantage is not scaled, as in Dr.GRPO (https://arxiv.org/abs/2503.20783).
+        If config.use_ipw is True, group mean/std use inverse probability weights w_i = 1/π_i.
 
     Returns:
         advantages: `(torch.Tensor)`
@@ -300,7 +305,21 @@ def compute_grpo_outcome_advantage(
     """
     scores = token_level_rewards.sum(dim=-1)
 
+    # Determine if IPW should be used
+    use_ipw = False
+    seq_log_probs = None
+    if config is not None and getattr(config, "use_ipw", False):
+        if token_level_log_probs is not None:
+            # Compute sequence-level log probability: sum of token log probs over response
+            seq_log_probs = (token_level_log_probs * response_mask).sum(dim=-1)  # (bs,)
+            use_ipw = True
+            print("[GRPO-IPW] Using inverse probability weighted baseline")
+        else:
+            print("[GRPO-IPW] Warning: use_ipw=True but token_level_log_probs is None. "
+                  "Falling back to standard GRPO.")
+
     id2score = defaultdict(list)
+    id2idx = defaultdict(list)
     id2mean = {}
     id2std = {}
 
@@ -308,16 +327,36 @@ def compute_grpo_outcome_advantage(
         bsz = scores.shape[0]
         for i in range(bsz):
             id2score[index[i]].append(scores[i])
+            id2idx[index[i]].append(i)
+
         for idx in id2score:
             if len(id2score[idx]) == 1:
                 id2mean[idx] = torch.tensor(0.0)
                 id2std[idx] = torch.tensor(1.0)
             elif len(id2score[idx]) > 1:
                 scores_tensor = torch.stack(id2score[idx])
-                id2mean[idx] = torch.mean(scores_tensor)
-                id2std[idx] = torch.std(scores_tensor)
+
+                if use_ipw:
+                    # Compute IPW weights for this group
+                    group_indices = id2idx[idx]
+                    group_log_probs = seq_log_probs[group_indices]  # (k,)
+                    # Numerically stable: w_i = exp(min_log_prob - log_prob_i)
+                    # This gives w_i proportional to 1/π_i
+                    min_log_prob = group_log_probs.min()
+                    weights = torch.exp(min_log_prob - group_log_probs)  # (k,)
+                    # Normalize weights
+                    weights = weights / (weights.sum() + epsilon)
+                    # Weighted mean and std
+                    id2mean[idx] = (weights * scores_tensor).sum()
+                    id2std[idx] = torch.sqrt(
+                        (weights * (scores_tensor - id2mean[idx]) ** 2).sum() + epsilon
+                    )
+                else:
+                    id2mean[idx] = torch.mean(scores_tensor)
+                    id2std[idx] = torch.std(scores_tensor)
             else:
                 raise ValueError(f"no score in prompt index: {idx}")
+
         for i in range(bsz):
             if norm_adv_by_std_in_grpo:
                 scores[i] = (scores[i] - id2mean[index[i]]) / (id2std[index[i]] + epsilon)
